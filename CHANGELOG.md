@@ -79,4 +79,6 @@
 - 鼠标悬停现在是真正暂停计时，不是重新开始。
 - 减弱动效的用户不再看到进度条动画。
 
+[1.2.0]: https://github.com/satanfire/dsh-session-popup/releases/tag/v1.2.0
+[1.1.0]: https://github.com/satanfire/dsh-session-popup/releases/tag/v1.1.0
 [1.0.0]: https://github.com/satanfire/dsh-session-popup/releases/tag/v1.0.0
