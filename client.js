@@ -13,6 +13,12 @@
  *      A blocking dialog over the conversation you are reading is noise — the
  *      pill keeps the fact without covering the page.
  *
+ * While the page is hidden or the window is unfocused none of the three can be
+ * seen, so each alert also goes to the operating system as a silent
+ * notification. A visible, focused page never does: the popup is already in
+ * front of the user, and a system notification there is a second interruption
+ * for one event.
+ *
  * Triggers are edges, not levels, so one alert fires once:
  *
  *   - `pendingInteraction` appearing (including on first load: a decision that
@@ -187,6 +193,130 @@ window.__ModuleLoader__.load({
       } catch {
         // Already closed, or closing is unsupported.
       }
+    }
+
+    //#endregion
+
+    //#region notifications
+
+    /**
+     * Resolve the page's Notification constructor.
+     *
+     * @returns the constructor, or undefined where the environment has none
+     *   (an older browser, or a test harness without it).
+     */
+    function notificationApi() {
+      if (typeof window === 'undefined') return undefined;
+      return typeof window.Notification === 'function' ? window.Notification : undefined;
+    }
+
+    /**
+     * Whether the in-page surfaces are out of sight.
+     *
+     * A hidden document and an unfocused window both mean the user cannot see
+     * the overlay, so the operating system is the only channel that reaches
+     * them. A visible, focused page needs no notification: the popup is already
+     * in front of the user.
+     *
+     * @returns whether an alert should also go to the operating system.
+     */
+    function isPageAway() {
+      if (typeof document === 'undefined') return false;
+      if (document.hidden === true) return true;
+      if (typeof document.hasFocus === 'function') return document.hasFocus() === false;
+      return false;
+    }
+
+    /**
+     * Ask for notification permission on the first user gesture.
+     *
+     * Browsers require a gesture before they show the permission prompt, and
+     * asking on page load is refused outright. A permission that is already
+     * decided is left alone.
+     */
+    function requestNotificationPermission() {
+      const Api = notificationApi();
+      if (Api === undefined || Api.permission !== 'default') return;
+      if (typeof Api.requestPermission !== 'function') return;
+      try {
+        Promise.resolve(Api.requestPermission()).catch(() => {});
+      } catch {
+        // A prompt that cannot open simply stays unanswered.
+      }
+    }
+
+    /**
+     * OS notifications for alerts raised while the page is out of sight.
+     *
+     * One notification per session: a newer alert for that session replaces the
+     * older one instead of stacking. Notifications are silent because the
+     * plugin plays its own tone — two sounds for one event is noise.
+     *
+     * @param open - opens a session when its notification is clicked.
+     */
+    function createNotifier(open) {
+      /** session id → { notification, kind }, newest per session. */
+      const live = new Map();
+
+      const close = (sessionId) => {
+        const entry = live.get(sessionId);
+        if (entry === undefined) return;
+        live.delete(sessionId);
+        try {
+          entry.notification.close?.();
+        } catch {
+          // Already closed by the operating system.
+        }
+      };
+
+      return {
+        /**
+         * Raise one notification, or stay silent when the environment or the
+         * user does not allow notifications.
+         *
+         * @param event - session, alert kind, and the copy to show.
+         */
+        notify({ sessionId, kind, title, body }) {
+          const Api = notificationApi();
+          if (Api === undefined || Api.permission !== 'granted') return;
+          close(sessionId);
+          let notification;
+          try {
+            notification = new Api(title, {
+              body,
+              tag: `dsh-session-popup:${sessionId}`,
+              silent: true,
+            });
+          } catch {
+            // A notification that cannot be built is not worth an exception.
+            return;
+          }
+          live.set(sessionId, { notification, kind });
+          notification.onclick = () => {
+            close(sessionId);
+            open(sessionId);
+          };
+          notification.onclose = () => {
+            if (live.get(sessionId)?.notification === notification) live.delete(sessionId);
+          };
+        },
+        /**
+         * Session ids that still hold a live notification of one kind.
+         *
+         * @param kind - `decision` or `completion`.
+         * @returns the session ids.
+         */
+        *opens(kind) {
+          for (const [sessionId, entry] of live) {
+            if (entry.kind === kind) yield sessionId;
+          }
+        },
+        close,
+        /** Close everything this activation raised. */
+        dispose() {
+          for (const sessionId of [...live.keys()]) close(sessionId);
+        },
+      };
     }
 
     //#endregion
@@ -1017,6 +1147,11 @@ window.__ModuleLoader__.load({
           }
         };
 
+        // The Locale service binds `t` into every slot occupant. The same bound
+        // translator also names OS notifications, which are raised outside the
+        // render tree and therefore never receive slot props.
+        const fallbackT = ctx.locale.bind(NS);
+
         const dismiss = (id) => store.remove(id);
 
         const openSession = (sessionId, noticeId) => {
@@ -1037,6 +1172,8 @@ window.__ModuleLoader__.load({
             // Same as above.
           }
         };
+
+        const notifier = createNotifier((sessionId) => openSession(sessionId));
 
         ctx.effect(() => {
           // Register into locals first: if the second call throws, the first
@@ -1076,6 +1213,21 @@ window.__ModuleLoader__.load({
           };
         }, 'dsh-session-popup: audio unlock');
 
+        // The permission prompt needs a gesture too. Ask on the first one, and
+        // never again once the answer is decided.
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined;
+          const ask = () => requestNotificationPermission();
+          const types = ['pointerdown', 'keydown', 'touchstart'];
+          for (const type of types) document.addEventListener(type, ask, { capture: true, passive: true });
+          return () => {
+            for (const type of types) document.removeEventListener(type, ask, { capture: true });
+          };
+        }, 'dsh-session-popup: notification permission');
+
+        // OS notifications outlive React, so the activation owns their lifetime.
+        ctx.effect(() => () => notifier.dispose(), 'dsh-session-popup: notifications');
+
         // The only writer: a Cordis effect on the shipped status snapshot. It
         // diffs edges and pushes notices into the store; nothing here touches
         // React, and React never writes back.
@@ -1087,6 +1239,8 @@ window.__ModuleLoader__.load({
 
           const read = () => {
             const next = source.getSnapshot();
+            const pendingOf = (sessionId) =>
+              next instanceof Map ? next.get(sessionId)?.pendingInteraction : undefined;
 
             // A decision notice is only meaningful while that interaction still
             // wants an answer. Once the Host reports it settled — answered
@@ -1095,10 +1249,15 @@ window.__ModuleLoader__.load({
             // The same predicate as the edge test, so `null` and a read-only
             // review card both withdraw instead of parking a dead dialog.
             store.removeWhere(
-              (notice) =>
-                notice.kind === 'decision' &&
-                !isAnswerable(next instanceof Map ? next.get(notice.sessionId)?.pendingInteraction : undefined),
+              (notice) => notice.kind === 'decision' && !isAnswerable(pendingOf(notice.sessionId)),
             );
+
+            // An OS notification outlives page state, so it withdraws with its
+            // decision too: a notification for something already answered would
+            // keep asking from the system tray.
+            for (const sessionId of notifier.opens('decision')) {
+              if (!isAnswerable(pendingOf(sessionId))) notifier.close(sessionId);
+            }
 
             for (const edge of diffStatus(previous, next)) {
               // Subagent children never alert on their own; the parent session
@@ -1106,11 +1265,28 @@ window.__ModuleLoader__.load({
               // sub-agent chime would sound with nothing on screen to explain it.
               if (!isAlertableSession(ctx, edge.sessionId)) continue;
 
+              const sessionName = sessionTitle(ctx, edge.sessionId);
+              const detail = edge.kind === 'decision' ? interactionDetail(edge.interaction, resolveText) : '';
+
               // The chime and the surface are deliberately not one-to-one. A run
               // ending on the session you are reading makes no visual alert —
               // the answer is right there — but it still gets one tone, which is
               // the only cue you get that the turn is over while you look away.
               playTone(edge.kind);
+
+              // With the page hidden or the window unfocused the popup cannot
+              // be seen, so the alert also goes to the operating system. Both
+              // channels stay silent to each other: the tone is this plugin's,
+              // and the notification is created without a system sound.
+              if (isPageAway()) {
+                notifier.notify({
+                  sessionId: edge.sessionId,
+                  kind: edge.kind,
+                  title: fallbackT(edge.kind === 'decision' ? 'decision.title' : 'completion.title'),
+                  body: detail === '' ? sessionName : `${sessionName}: ${detail}`,
+                });
+              }
+
               if (edge.kind === 'completion' && isCurrentSession(ctx, edge.sessionId)) continue;
 
               if (edge.kind === 'decision') {
@@ -1126,8 +1302,8 @@ window.__ModuleLoader__.load({
                 id: `${edge.kind}:${edge.sessionId}:${serial}`,
                 kind: edge.kind,
                 sessionId: edge.sessionId,
-                title: sessionTitle(ctx, edge.sessionId),
-                detail: edge.kind === 'decision' ? interactionDetail(edge.interaction, resolveText) : '',
+                title: sessionName,
+                detail,
                 muted: isCurrentSession(ctx, edge.sessionId),
               });
             }
@@ -1152,9 +1328,7 @@ window.__ModuleLoader__.load({
           return () => unsubscribe?.();
         }, 'dsh-session-popup: status triggers');
 
-        // The Locale service binds `t` into every slot occupant; keep a bound
-        // fallback so the layer still renders if a runtime omits the prop.
-        const fallbackT = ctx.locale.bind(NS);
+        // `fallbackT` keeps the layer rendering when a runtime omits `t`.
         const Layer = (props) =>
           h(NoticeLayer, {
             store,

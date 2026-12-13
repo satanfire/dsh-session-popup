@@ -57,8 +57,41 @@ function interpolate(raw, params) {
  * @returns the plugin definition, capture buffers, and an instantiator.
  */
 export function loadPlugin(env = {}) {
-  const captured = { styles: [], listeners: {}, frequencies: [], contexts: 0, closed: 0 };
+  const captured = {
+    styles: [],
+    listeners: {},
+    frequencies: [],
+    contexts: 0,
+    closed: 0,
+    notifications: [],
+    permissionRequests: 0,
+  };
   const audio = env.audio ?? {};
+
+  // A recording stand-in for the page Notification API. Permission is a static
+  // fact, `requestPermission` is the only way it changes, and every instance is
+  // captured so a test can assert what the user would see.
+  const notice = env.notification ?? {};
+  class FakeNotification {
+    static permission = notice.permission ?? 'granted';
+
+    static requestPermission() {
+      captured.permissionRequests += 1;
+      FakeNotification.permission = notice.grantedOnRequest ?? FakeNotification.permission;
+      return Promise.resolve(FakeNotification.permission);
+    }
+
+    constructor(title, options) {
+      this.title = title;
+      this.options = options ?? {};
+      this.closed = false;
+      captured.notifications.push(this);
+    }
+
+    close() {
+      this.closed = true;
+    }
+  }
 
   // A recording stand-in for Web Audio. jsdom has none, and the tone scheduler
   // is exactly the kind of code that is easy to get wrong (a suspended context
@@ -119,6 +152,7 @@ export function loadPlugin(env = {}) {
       },
     },
     ...(env.audio === false ? {} : { AudioContext: FakeAudioContext }),
+    ...(env.notification === false ? {} : { Notification: FakeNotification }),
     addEventListener(type, handler) {
       (captured.listeners[type] ??= []).push(handler);
     },
@@ -146,6 +180,9 @@ export function loadPlugin(env = {}) {
     createElement(tag) {
       return { tag, textContent: '', dataset: {}, remove() {} };
     },
+    // Whether the page counts as out of sight; the notification rule reads both.
+    hidden: env.hidden === true,
+    hasFocus: () => env.focused !== false,
     // The audio-unlock effect listens on the document for the first gesture.
     addEventListener(type, handler) {
       (captured.listeners[`document:${type}`] ??= []).push(handler);
@@ -214,8 +251,10 @@ export function makeContext(options = {}) {
         return () => {};
       },
       bind(ns) {
-        const byLang = dictionaries.get(ns) ?? {};
         return (key, params) => {
+          // Read at call time, like the Client Locale service: a translator may
+          // outlive the registration it looks into.
+          const byLang = dictionaries.get(ns) ?? {};
           // The harness has no locale switch: prefer Chinese, fall back to English.
           const dict = byLang.zh ?? byLang.en ?? {};
           return interpolate(dict[key] ?? key, params);

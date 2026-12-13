@@ -70,10 +70,11 @@ function sessions(spec = {}) {
  * Mount the plugin and return everything a test needs.
  *
  * @param options - initial sessions snapshot and status snapshot.
+ * @param env - page environment for the harness (hidden, focused, notification).
  * @returns context, state, translator, and a render helper.
  */
-function mount(options = {}) {
-  const loaded = loadPlugin();
+function mount(options = {}, env = {}) {
+  const loaded = loadPlugin(env);
   const { ctx, state } = makeContext(options);
   const plugin = loaded.instantiate();
   plugin.apply(ctx);
@@ -267,6 +268,8 @@ test('lifecycle: every effect is disposable', () => {
     'dsh-session-popup: dictionaries',
     'dsh-session-popup: styles',
     'dsh-session-popup: audio unlock',
+    'dsh-session-popup: notification permission',
+    'dsh-session-popup: notifications',
     'dsh-session-popup: status triggers',
   ]);
 });
@@ -417,4 +420,101 @@ test('sound: no Web Audio at all is silent, not fatal', () => {
   assert.equal(loaded.captured.contexts, 0, 'no context was built');
   assert.equal(loaded.captured.frequencies.length, 0);
   assert.equal(state.slots.length, 1, 'the dialog still appears');
+});
+
+test('notify: a foreground alert stays in the page', () => {
+  // Visible and focused: the popup is already in front of the user.
+  const { loaded } = mount({
+    status: new Map([[SID, row({ pendingInteraction: question('Run it?') })]]),
+  });
+  assert.equal(loaded.captured.notifications.length, 0);
+});
+
+test('notify: a background decision raises one silent OS notification', () => {
+  const { loaded } = mount(
+    { status: new Map([[SID, row({ pendingInteraction: question('Run it?') })]]) },
+    { hidden: true },
+  );
+
+  const notifications = loaded.captured.notifications;
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, '需要你处理');
+  assert.ok(notifications[0].options.body.includes('Run it?'), 'the reason is shown');
+  assert.equal(notifications[0].options.tag, `dsh-session-popup:${SID}`);
+  assert.equal(notifications[0].options.silent, true, 'the plugin plays its own tone');
+});
+
+test('notify: an unfocused window counts as away', () => {
+  const { state, loaded } = mount(
+    { status: new Map([[SID, row({ running: true })]]) },
+    { focused: false },
+  );
+  drive(state, [new Map([[SID, row({ running: false })]])]);
+  assert.equal(loaded.captured.notifications.length, 1);
+  assert.equal(loaded.captured.notifications[0].title, '任务完成');
+});
+
+test('notify: clicking a notification opens the session and closes it', () => {
+  const { state, loaded } = mount(
+    { status: new Map([[SID, row({ pendingInteraction: question('Run it?') })]]) },
+    { hidden: true },
+  );
+  const notification = loaded.captured.notifications[0];
+
+  notification.onclick();
+
+  assert.deepEqual(state.opened, [SID]);
+  assert.equal(notification.closed, true);
+});
+
+test('notify: a decision answered elsewhere withdraws its notification', () => {
+  const { state, loaded } = mount(
+    { status: new Map([[SID, row({ pendingInteraction: question('Run it?') })]]) },
+    { hidden: true },
+  );
+  const notification = loaded.captured.notifications[0];
+
+  drive(state, [new Map([[SID, row({ pendingInteraction: null })]])]);
+
+  assert.equal(notification.closed, true, 'no notification for an answered decision');
+});
+
+test('notify: one notification per session, replaced by the next alert', () => {
+  const { state, loaded } = mount(
+    { status: new Map([[SID, row({ pendingInteraction: question('First?') })]]) },
+    { hidden: true },
+  );
+  const first = loaded.captured.notifications[0];
+
+  drive(state, [new Map([[SID, row({ pendingInteraction: question('Second?') })]])]);
+
+  assert.equal(loaded.captured.notifications.length, 2);
+  assert.equal(first.closed, true, 'the older alert is withdrawn');
+  assert.ok(loaded.captured.notifications[1].options.body.includes('Second?'));
+});
+
+test('notify: denied permission stays silent without throwing', () => {
+  const { loaded } = mount(
+    { status: new Map([[SID, row({ pendingInteraction: question('Run it?') })]]) },
+    { hidden: true, notification: { permission: 'denied' } },
+  );
+  assert.equal(loaded.captured.notifications.length, 0);
+});
+
+test('notify: an environment without the API stays silent, not fatal', () => {
+  const { state, loaded } = mount(
+    { status: new Map([[SID, row({ pendingInteraction: question('Run it?') })]]) },
+    { hidden: true, notification: false },
+  );
+  assert.equal(state.slots.length, 1, 'the dialog still appears');
+});
+
+test('notify: the first gesture asks for permission once', () => {
+  const { loaded } = mount({}, { notification: { permission: 'default', grantedOnRequest: 'granted' } });
+  const handlers = loaded.captured.listeners['document:pointerdown'] ?? [];
+  assert.ok(handlers.length > 0, 'a gesture listener is installed');
+
+  for (const handler of handlers) handler();
+
+  assert.equal(loaded.captured.permissionRequests, 1);
 });
