@@ -105,7 +105,8 @@
 - **Host 半**（`index.js`）不做任何事。它被 Loader 挂载，只是为了让客户端模块
   扫描器读到 `package.json` 里的 `dsh.client`，从而把浏览器代码送进页面。
 - **浏览器半**（`client.js`）做全部工作：
-  - 订阅 `uiSession.sessionStatus`，用快照差分算出边沿；
+  - 订阅 `uiSession.sessionStatus`（Cordis 子服务，`inject` 里要同时声明
+    `uiSession` 和 `uiSession.sessionStatus`，缺一个读取就会抛错），用快照差分算出边沿；
   - 边沿到达时先响一声，再决定要不要画出来；
   - 把提示放进一个外部 store；
   - 通过 `useSyncExternalStore` 渲染，挂在 `shell.overlay` 插槽上。
@@ -122,7 +123,7 @@
 
 ## 兼容性
 
-- DeepSeek Harness `>= 0.2.0-rc.2`
+- DeepSeek Harness `^0.3.0-rc.1`（声明在 `package.json` 的 `engines.dsh`）
 - Node `>= 22`
 - 只在 Web 端生效
 

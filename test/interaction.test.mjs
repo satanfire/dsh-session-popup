@@ -135,6 +135,34 @@ test('dialog: focus lands inside the dialog on mount', () => {
   view.unmount();
 });
 
+test('dialog: Tab cycles inside the modal instead of leaving it', () => {
+  const view = mount({
+    status: new Map([[SID, row({ pendingInteraction: { questions: [{ question: 'Run it?' }] } })]]),
+  });
+  const dialog = view.container.querySelector('[role="alertdialog"]');
+  const stops = [
+    ...dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+  ];
+  assert.ok(stops.length >= 2, 'the dialog has more than one tab stop');
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+
+  // Tab on the last stop wraps to the first, Shift+Tab on the first wraps back.
+  last.focus();
+  act(() => {
+    last.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  });
+  assert.equal(dom.window.document.activeElement, first);
+
+  act(() => {
+    first.dispatchEvent(
+      new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+    );
+  });
+  assert.equal(dom.window.document.activeElement, last);
+  view.unmount();
+});
+
 test('card: clicking the body opens the session', () => {
   const view = mount({ status: new Map([[SID, row({ running: true })]]) });
   view.push(new Map([[SID, row({ running: false })]]));

@@ -91,7 +91,14 @@ test('definition: id, inject list, and an apply hook', () => {
   const { definition, instantiate } = loadPlugin();
   assert.equal(definition.id, '@satanfire/dsh-session-popup');
   const plugin = instantiate();
-  assert.deepEqual(plugin.inject, ['uiSession', 'sessions', 'uiWorkspace', 'slots', 'locale']);
+  assert.deepEqual(plugin.inject, [
+    'uiSession',
+    'uiSession.sessionStatus',
+    'sessions',
+    'uiWorkspace',
+    'slots',
+    'locale',
+  ]);
   assert.equal(typeof plugin.apply, 'function');
 });
 
@@ -168,6 +175,28 @@ test('edge: a replaced interaction fires again', () => {
   drive(state, [new Map([[SID, row({ pendingInteraction: second })]])]);
   const html = render(state, t);
   assert.ok(html.includes('Second question'));
+});
+
+test('detail: a localized approval reason is resolved through the locale', () => {
+  // DSH 0.3 sends `displayReason` as a language map, not a bare string.
+  const { state, t } = mount({
+    status: new Map([
+      [SID, row({ pendingInteraction: approval({ displayReason: { en: 'runs rm -rf', zh: '将执行 rm -rf' } }) })],
+    ]),
+  });
+  const html = render(state, t);
+  assert.ok(html.includes('将执行 rm -rf'), 'the active language wins');
+});
+
+test('dialog: every interactive surface declares its window drag region', () => {
+  // macOS Desktop only stops a custom overlay from dragging the window when
+  // the surface declares `data-window-drag-exclude`.
+  const { state, t } = mount({
+    status: new Map([[SID, row({ pendingInteraction: question('Confirm?') })]]),
+  });
+  const html = render(state, t);
+  assert.ok(html.includes('class="dsh-sp-scrim" data-window-drag-exclude'));
+  assert.ok(html.includes('data-window-drag-exclude="" role="alertdialog"'));
 });
 
 test('muting: a notice about the visited session becomes a pill, not a dialog', () => {

@@ -221,6 +221,11 @@ export function makeContext(options = {}) {
           return interpolate(dict[key] ?? key, params);
         };
       },
+      // Package text maps, as the Client Locale service resolves them.
+      resolveText(text) {
+        if (typeof text === 'string') return text;
+        return text.zh ?? text.en ?? '';
+      },
       getLocale: () => ({ id: 'zh' }),
     },
     slots: {

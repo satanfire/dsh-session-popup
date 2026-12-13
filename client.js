@@ -237,6 +237,10 @@ window.__ModuleLoader__.load({
      * both follow the active theme without a second rule set.
      */
     const CSS = `
+      /* Every interactive surface also carries \`data-window-drag-exclude\`: on
+         macOS Desktop an overlay only stops being a window drag target when it
+         declares its own region, and the scrim and the corner stack sit above
+         the draggable title row. */
       .dsh-sp-layer { position:absolute; inset:0; z-index:1; pointer-events:none;
         font-family:inherit; font-size:13px; line-height:19px;
         -webkit-font-smoothing:antialiased; }
@@ -257,7 +261,6 @@ window.__ModuleLoader__.load({
         border:1px solid var(--dsw-alias-border-l2);
         background:var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-overlay));
         box-shadow:var(--dsw-elevation-prominent, 0 20px 48px rgba(0,0,0,.34));
-        -webkit-app-region:no-drag;
         padding:20px 20px 16px; animation:dsh-sp-pop .16s cubic-bezier(.2,.8,.3,1) both;
         color:var(--dsw-alias-label-primary); }
       .dsh-sp-dialog:focus { outline:none; }
@@ -322,7 +325,6 @@ window.__ModuleLoader__.load({
         padding:11px 34px 11px 12px;
         box-shadow:var(--dsw-elevation-prominent, 0 10px 26px rgba(0,0,0,.24));
         animation:dsh-sp-slide .18s cubic-bezier(.2,.8,.3,1) both;
-        -webkit-app-region:no-drag;
         color:var(--dsw-alias-label-primary); }
       .dsh-sp-card[data-clickable] { cursor:pointer; }
       .dsh-sp-card-row { display:flex; align-items:flex-start; gap:9px; min-width:0;
@@ -362,7 +364,7 @@ window.__ModuleLoader__.load({
         cursor:pointer;
         box-shadow:var(--dsw-elevation-panel, 0 4px 14px rgba(0,0,0,.16));
         animation:dsh-sp-slide .18s cubic-bezier(.2,.8,.3,1) both;
-        -webkit-app-region:no-drag; }
+      }
       .dsh-sp-pill:hover { color:var(--dsw-alias-label-primary);
         border-color:var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); }
       .dsh-sp-pill:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
@@ -467,18 +469,26 @@ window.__ModuleLoader__.load({
     //#region helpers
 
     /**
-     * Pull plain text out of a value that may be a string or a rich fragment.
+     * Pull plain text out of a value that may be a string, a localized map, or
+     * a rich fragment.
      *
-     * The Host sends interaction reasons as either shape depending on the
-     * producer, so both are accepted and anything else yields an empty string
+     * Approvals carry `displayReason` as a localized map (`{ en, zh, ... }`)
+     * since DSH 0.3, and the Locale service picks the active language. Older
+     * producers sent a bare string, and rich reasons arrive as `{ text }`-like
+     * objects, so every shape is accepted. Anything else yields an empty string
      * rather than "[object Object]".
      *
      * @param value - candidate text.
+     * @param resolve - localizer for a `{ en, ... }` map.
      * @returns the text, or an empty string.
      */
-    function plainText(value) {
+    function plainText(value, resolve) {
       if (typeof value === 'string') return value;
       if (value === null || typeof value !== 'object') return '';
+      if (typeof value.en === 'string' && typeof resolve === 'function') {
+        const resolved = resolve(value);
+        if (typeof resolved === 'string') return resolved;
+      }
       for (const key of ['text', 'value', 'content']) {
         if (typeof value[key] === 'string') return value[key];
       }
@@ -495,16 +505,17 @@ window.__ModuleLoader__.load({
      * reason, which beats the bare tool name.
      *
      * @param interaction - a pendingInteraction object.
+     * @param resolve - localizer for a `{ en, ... }` map.
      * @returns the summary, trimmed to {@link DETAIL_MAX}; possibly empty.
      */
-    function interactionDetail(interaction) {
+    function interactionDetail(interaction, resolve) {
       const firstQuestion = Array.isArray(interaction?.questions)
-        ? plainText(interaction.questions[0]?.question)
+        ? plainText(interaction.questions[0]?.question, resolve)
         : '';
       const summary =
         firstQuestion ||
-        plainText(interaction?.displayReason) ||
-        plainText(interaction?.reason) ||
+        plainText(interaction?.displayReason, resolve) ||
+        plainText(interaction?.reason, resolve) ||
         (typeof interaction?.toolName === 'string' ? interaction.toolName : '');
       const flat = summary.replace(/\s+/g, ' ').trim();
       return flat.length > DETAIL_MAX ? `${flat.slice(0, DETAIL_MAX - 1)}…` : flat;
@@ -677,9 +688,6 @@ window.__ModuleLoader__.load({
       // where it was on the way out. `aria-modal` claims the page behind is
       // inert, so Tab must not walk into controls the user cannot see.
       React.useEffect(() => {
-        dialogRef.current?.focus();
-        return undefined;
-        /* TEMP-DISABLED
         const node = dialogRef.current;
         if (node === null) return undefined;
         const returnTo = document.activeElement;
@@ -705,7 +713,6 @@ window.__ModuleLoader__.load({
           node.removeEventListener('keydown', onKeyDown);
           if (returnTo !== null && typeof returnTo.focus === 'function') returnTo.focus();
         };
-        */
       }, [notice.id]);
 
       React.useEffect(() => {
@@ -727,7 +734,15 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        h('div', { key: 'scrim', className: 'dsh-sp-scrim', onClick: () => onDismiss(notice.id) }),
+        h('div', {
+          key: 'scrim',
+          className: 'dsh-sp-scrim',
+          // macOS Desktop derives drag regions from the page, so a frame-wide
+          // surface must opt out of them itself. Without this the scrim above
+          // the title bar drags the window instead of dismissing the dialog.
+          'data-window-drag-exclude': '',
+          onClick: () => onDismiss(notice.id),
+        }),
         h(
           'div',
           { key: 'wrap', className: 'dsh-sp-dialog-wrap' },
@@ -736,6 +751,7 @@ window.__ModuleLoader__.load({
             {
               ref: dialogRef,
               className: 'dsh-sp-dialog',
+              'data-window-drag-exclude': '',
               role: 'alertdialog',
               'aria-modal': 'true',
               'aria-labelledby': `dsh-sp-title-${notice.id}`,
@@ -833,6 +849,7 @@ window.__ModuleLoader__.load({
         {
           className: 'dsh-sp-card',
           'data-clickable': '',
+          'data-window-drag-exclude': '',
           onMouseEnter: () => setHeld(true),
           onMouseLeave: () => setHeld(false),
         },
@@ -913,6 +930,7 @@ window.__ModuleLoader__.load({
         {
           type: 'button',
           className: 'dsh-sp-pill',
+          'data-window-drag-exclude': '',
           onClick: () => onOpen(newest.sessionId),
           title: newest.title,
         },
@@ -971,7 +989,11 @@ window.__ModuleLoader__.load({
     //#endregion
 
     return {
-      inject: ['uiSession', 'sessions', 'uiWorkspace', 'slots', 'locale'],
+      // `uiSession.sessionStatus` is its own Cordis service since DSH 0.2.2,
+      // provided under `uiSession` by `dsh-client-ui-session-status`. Cordis
+      // rejects a read of that member unless the fiber declares it here —
+      // reading it without the declaration throws and aborts `apply`.
+      inject: ['uiSession', 'uiSession.sessionStatus', 'sessions', 'uiWorkspace', 'slots', 'locale'],
 
       /**
        * Client plugin body: dictionaries, stylesheet, status triggers, and the
@@ -983,6 +1005,17 @@ window.__ModuleLoader__.load({
         // One store per activation; a reload disposes it with the effects below.
         const store = createStore();
         let serial = 0;
+
+        // Approval reasons arrive as localized maps. Resolve them through the
+        // Locale service so the dialog shows the language the page is using;
+        // anything that cannot be resolved degrades to the generic body line.
+        const resolveText = (text) => {
+          try {
+            return typeof ctx.locale?.resolveText === 'function' ? ctx.locale.resolveText(text) : '';
+          } catch {
+            return '';
+          }
+        };
 
         const dismiss = (id) => store.remove(id);
 
@@ -1094,7 +1127,7 @@ window.__ModuleLoader__.load({
                 kind: edge.kind,
                 sessionId: edge.sessionId,
                 title: sessionTitle(ctx, edge.sessionId),
-                detail: edge.kind === 'decision' ? interactionDetail(edge.interaction) : '',
+                detail: edge.kind === 'decision' ? interactionDetail(edge.interaction, resolveText) : '',
                 muted: isCurrentSession(ctx, edge.sessionId),
               });
             }

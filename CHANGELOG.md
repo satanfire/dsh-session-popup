@@ -5,6 +5,30 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-13
+
+### 修复
+
+- DSH 0.3.0-rc.1 下插件完全不生效。客户端半读取 `ctx.uiSession.sessionStatus`，
+  而该成员自 0.2.2 起是独立服务；`inject` 里只声明 `uiSession` 时 Cordis 抛
+  `cannot get property "uiSession.sessionStatus" without inject`，`apply` 随之中止，
+  弹窗一次都不会出现。现已声明 `uiSession.sessionStatus`。
+- 审批原因在新版是语言映射（`{ en, zh, … }`）。弹窗改为经 Locale 服务解析，
+  不再退化成通用文案。
+- macOS Desktop 新版只认元素自己声明的窗口区域。遮罩、弹窗、完成卡片、角标
+  都加 `data-window-drag-exclude`，点遮罩不会再拖动窗口。
+- 弹窗的 Tab 焦点循环此前被临时注释掉，`aria-modal` 与实际行为不符。现已恢复，
+  关闭后焦点仍回到打开前的位置。
+
+### 变更
+
+- 声明 `engines.dsh: ^0.3.0-rc.1`。用到的 `uiSession.sessionStatus`、
+  `data-window-drag-exclude` 与 `locale.resolveText` 只在 0.3 验证过，
+  不再声称支持 0.2.x。
+- `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-session-status`，
+  它是 `uiSession.sessionStatus` 的提供方。
+- 测试依赖升到 React 19。0.2.3-alpha.2 起客户端运行 React 19，测试与线上一致。
+
 ## [1.0.0] - 2026-10-30
 
 ### 新增
